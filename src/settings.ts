@@ -23,6 +23,12 @@ export interface StoredSettings {
   sca_approved_at?: string;
   /** True after OAuth until the first successful Monzo API call (user still needs to approve). */
   sca_awaiting_approval?: boolean;
+  /** When the last browser OAuth callback saved tokens (starts the 5-minute full-history window). */
+  monzo_oauth_at?: string;
+  /** When a full-history import last succeeded. */
+  full_history_imported_at?: string;
+  /** Outcome of the last full-history attempt after OAuth. */
+  full_history_status?: "ok" | "window_missed" | "failed";
   /** Thresholds already notified for the current approval cycle (`14`, `7`, `expired`, …). */
   reauth_webhooks_sent?: { cycle: string; thresholds: string[] };
 }
@@ -157,7 +163,7 @@ export class InstanceSettings {
       config.oauth.clientSecret = stored.monzo_client_secret ?? "";
     }
     if (!this.fromEnv.webhookSecret) config.webhookSecret = stored.webhook_secret;
-    if (this.needsPassword) this.setupCode = generateSetupCode();
+    if (this.needsPassword && this.config.authMode !== "proxy") this.setupCode = generateSetupCode();
   }
 
   /**
@@ -334,6 +340,32 @@ export class InstanceSettings {
 
   async markAwaitingApproval(awaiting: boolean): Promise<void> {
     await this.update({ sca_awaiting_approval: awaiting || undefined });
+  }
+
+  oauthAt(): string | undefined {
+    return this.stored.monzo_oauth_at;
+  }
+
+  fullHistoryImportedAt(): string | undefined {
+    return this.stored.full_history_imported_at;
+  }
+
+  fullHistoryStatus(): StoredSettings["full_history_status"] {
+    return this.stored.full_history_status;
+  }
+
+  /** Record a fresh OAuth login. Clears any previous full-history result so reconnect can import again. */
+  async recordOauth(at: string): Promise<void> {
+    await this.update({
+      monzo_oauth_at: at,
+      full_history_imported_at: undefined,
+      full_history_status: undefined,
+    });
+  }
+
+  async recordFullHistory(status: NonNullable<StoredSettings["full_history_status"]>, at = new Date().toISOString()): Promise<void> {
+    if (status === "ok") await this.update({ full_history_status: "ok", full_history_imported_at: at });
+    else await this.update({ full_history_status: status, full_history_imported_at: undefined });
   }
 
   async markThresholdSent(threshold: string, cycleId: string): Promise<void> {

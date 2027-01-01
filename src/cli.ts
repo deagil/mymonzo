@@ -366,7 +366,12 @@ async function main(argv: string[]): Promise<void> {
         mcp: settings.agentEnabled ? "/mcp" : "disabled (turn it on in Settings)",
       });
       const setupCode = settings.pendingSetupCode;
-      if (setupCode) {
+      if (config.authMode === "proxy") {
+        consoleLogger.info("web login is handled by the reverse proxy (AUTH_MODE=proxy)", { url: webUrl });
+        if (!settings.hasMonzoClient) {
+          consoleLogger.warn("no Monzo client yet: open the web interface to finish setup", { url: webUrl });
+        }
+      } else if (setupCode) {
         consoleLogger.warn("setup needed: open the web interface and enter this setup code to choose a password", {
           url: webUrl,
           setup_code: setupCode,

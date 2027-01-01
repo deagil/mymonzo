@@ -142,12 +142,13 @@ Open <http://localhost:3000>. The setup page takes you through:
    `http://localhost:3000/oauth/callback`) and reminds you to choose **Confidential** (only confidential clients
    get refresh tokens; otherwise you must log in again every ~6 hours). Paste the **Client ID**
    (`oauth2client_...`) and **Client secret** (`mnzconf....`) back into the page.
-3. **Connect Monzo**: enter your email address at Monzo and click the magic link it emails you.
-4. **Approve access in the Monzo app** (Strong Customer Authentication), then press **Check again**. Until you
-   do, every API call fails with `forbidden.insufficient_permissions`.
-5. **Import full history**. Monzo only returns more than 90 days of history in the first 5 minutes after you
-   connect, so the page offers it straight away. You can also
-   [import Monzo's CSV export](#importing-history-from-monzos-export) at any time.
+3. **Connect Monzo**: the page does not start OAuth on its own. When you are ready to approve in the Monzo
+   app and keep the page open, press **I'm ready, connect Monzo**. Enter your email address at Monzo and click
+   the magic link it emails you.
+4. **Approve access in the Monzo app** (Strong Customer Authentication). Keep the setup page open: it waits
+   until approval is detected, then imports full history immediately. Monzo only returns more than 90 days of
+   history in the first 5 minutes after you connect. If that window was missed, use **Reconnect and re-import
+   full history**. You can also [import Monzo's CSV export](#importing-history-from-monzos-export) at any time.
 6. **Real-time updates** (optional): needs a public HTTPS address; see [webhooks](#receiving-transaction-webhooks).
    Without them the server re-syncs every 15 minutes, so new transactions still appear on their own.
 
@@ -300,7 +301,9 @@ directory (real environment variables win); the Docker deployment reads `deploy/
 | `SESSION_SECRET` | derived | Key for signing session cookies. Default: derived from the password and the webhook secret |
 | `AGENT_API_TOKEN` | unset | An extra bearer token for the MCP endpoint at `/mcp`, alongside any made in Settings |
 | `MCP_TOKEN` | unset | Alias for `AGENT_API_TOKEN` |
-| `TRUST_PROXY` | unset | Set to `1` behind a reverse proxy, so login rate limiting uses `X-Forwarded-For` (and, without `PUBLIC_BASE_URL`, the redirect URL uses `X-Forwarded-Proto` and `-Host`) |
+| `TRUST_PROXY` | unset | Set to `1` behind a reverse proxy, so login rate limiting uses `X-Forwarded-For` (and, without `PUBLIC_BASE_URL`, the redirect URL and CSRF check use `X-Forwarded-Proto` and `-Host`) |
+| `AUTH_MODE` | `password` | Set to `proxy` when a reverse proxy already authenticates the browser (for example Umbrel). Skips the setup-code and password screens. The MCP endpoint still requires its bearer token |
+| `DISABLE_WEB_AUTH` | unset | Alias for `AUTH_MODE=proxy` when set to `1` |
 
 ## Receiving transaction webhooks
 
