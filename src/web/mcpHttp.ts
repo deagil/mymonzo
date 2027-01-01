@@ -20,7 +20,11 @@ export interface McpAccess {
   verifyAgentToken(token: string): string | undefined;
 }
 
-export function createMcpRoute(tools: () => AgentTools, access: McpAccess): RouteHandler {
+export function createMcpRoute(
+  tools: () => AgentTools,
+  access: McpAccess,
+  extras: { connectionStatus?: () => Promise<object> } = {},
+): RouteHandler {
   return async (req, res, url) => {
     if (url.pathname !== MCP_PATH) return false;
     if (!access.agentEnabled) return false;
@@ -44,7 +48,7 @@ export function createMcpRoute(tools: () => AgentTools, access: McpAccess): Rout
       send(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null });
       return true;
     }
-    const server = createMcpServer(tools());
+    const server = createMcpServer(tools(), extras);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

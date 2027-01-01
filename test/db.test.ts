@@ -226,7 +226,7 @@ describe.skipIf(!url)("postgres store", () => {
 
     const { tools: list } = await client.listTools();
     expect(list.map((t) => t.name).sort()).toEqual([
-      "account_overview", "describe_database", "run_sql", "search_transactions", "spending_summary", "wait_for_transactions",
+      "account_overview", "connection_status", "describe_database", "run_sql", "search_transactions", "spending_summary", "wait_for_transactions",
     ]);
     const res = await client.callTool({ name: "search_transactions", arguments: { text: "waitrose" } });
     const body = JSON.parse((res.content as Array<{ text: string }>)[0]!.text);

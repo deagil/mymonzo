@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withBasePath } from "../basePath.js";
 import { webhookUrl, type AppConfig } from "../config.js";
+import type { ReauthScheduler } from "../reauth.js";
 import type { NotificationHub } from "../db/notifications.js";
 import type { SyncScheduler } from "../db/sync.js";
 import type { Logger } from "../handlers/types.js";
@@ -61,6 +63,7 @@ export interface WebDeps {
   staticDir?: string;
   /** Whether the MCP endpoint can be enabled (there is a database). */
   mcpAvailable?: boolean;
+  reauth?: ReauthScheduler;
 }
 
 function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -80,11 +83,13 @@ function redirect(res: ServerResponse, location: string, headers: Record<string,
   res.end();
 }
 
-function htmlMessage(res: ServerResponse, status: number, title: string, message: string) {
+function htmlMessage(res: ServerResponse, status: number, title: string, message: string, basePath = "") {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const css = withBasePath(basePath, "/styles.css");
+  const home = `${withBasePath(basePath, "/")}#/settings`;
   const body = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
-    `<title>${esc(title)}</title><link rel="stylesheet" href="/styles.css">` +
-    `<main class="message-page"><h1>${esc(title)}</h1><p>${esc(message)}</p><p><a href="/#/settings">Back to settings</a></p></main>`;
+    `<title>${esc(title)}</title><link rel="stylesheet" href="${css}">` +
+    `<main class="message-page"><h1>${esc(title)}</h1><p>${esc(message)}</p><p><a href="${home}">Back to settings</a></p></main>`;
   res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(body);
 }
@@ -135,6 +140,16 @@ export function filtersFromQuery(params: URLSearchParams): SearchFilters {
 export function createWebRoutes(deps: WebDeps): RouteHandler {
   const staticDir = resolve(deps.staticDir ?? DEFAULT_STATIC_DIR);
   const { config, auth, monzo, log } = deps;
+  const basePath = config.basePath ?? "";
+  const pathTo = (path: string) => withBasePath(basePath, path);
+
+  async function lastSyncAt(): Promise<string | null> {
+    if (!deps.queries) return null;
+    const rows = await deps.queries.syncState();
+    const times = rows.map((r: { last_sync_at?: Date | string | null }) => r.last_sync_at).filter(Boolean) as Array<Date | string>;
+    if (!times.length) return null;
+    return times.map((t) => (t instanceof Date ? t.toISOString() : String(t))).sort().at(-1) ?? null;
+  }
 
   async function monzoStatus() {
     if (!config.oauth.clientId || !config.oauth.clientSecret) return { state: "no_client" as const };
@@ -142,10 +157,21 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
     if (!tokens) return { state: "not_connected" as const };
     try {
       const accounts = (await resolveAccounts(monzo, config)).map((a) => ({ id: a.id, type: a.type, name: accountLabel(a) }));
+      if (deps.settings && (!deps.settings.approvedAt() || deps.settings.awaitingApproval())) {
+        await deps.settings.recordApproval(new Date().toISOString());
+      }
       return { state: "connected" as const, user_id: tokens.user_id, accounts };
     } catch (err) {
-      if (err instanceof MonzoApiError && err.needsAppApproval) return { state: "needs_approval" as const };
-      if (err instanceof NotAuthenticatedError || (err instanceof MonzoApiError && err.isUnauthorized)) return { state: "expired" as const };
+      if (err instanceof MonzoApiError && err.needsAppApproval) {
+        // First-time approval after OAuth is expected. After a previous successful approval, the same
+        // error means the 90-day window has ended (or the user revoked the client).
+        if (deps.settings?.approvedAt() && !deps.settings.awaitingApproval()) await deps.reauth?.notifyExpired();
+        return { state: "needs_approval" as const };
+      }
+      if (err instanceof NotAuthenticatedError || (err instanceof MonzoApiError && err.isUnauthorized)) {
+        if (deps.settings?.approvedAt()) await deps.reauth?.notifyExpired();
+        return { state: "expired" as const };
+      }
       return { state: "error" as const, error: err instanceof Error ? err.message : String(err) };
     }
   }
@@ -175,7 +201,7 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
 
   function redirectUri(req: IncomingMessage): string | null {
     const origin = publicOrigin(req);
-    return origin ? `${origin}${OAUTH_CALLBACK_PATH}` : null;
+    return origin ? `${origin}${pathTo(OAUTH_CALLBACK_PATH)}` : null;
   }
 
   const settingsLocked = () => ({
@@ -195,6 +221,12 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       body = await readFile(file);
     } catch {
       return false;
+    }
+    if (rel === "index.html" && basePath) {
+      const html = body.toString("utf8")
+        .replaceAll('href="/', `href="${basePath}/`)
+        .replaceAll('src="/', `src="${basePath}/`);
+      body = Buffer.from(html);
     }
     res.writeHead(200, {
       ...SECURITY_HEADERS,
@@ -270,7 +302,7 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
 
     // ---- Everything below needs a session -------------------------------------
     if (deps.settings?.needsPassword || !auth.isAuthenticated(req)) {
-      if (isOAuth) return redirect(res, "/"), true;
+      if (isOAuth) return redirect(res, pathTo("/")), true;
       return json(res, 401, { error: "Not logged in" }), true;
     }
     if (method !== "GET" && !sameOrigin(req)) return json(res, 403, { error: "Cross-site request refused" }), true;
@@ -278,12 +310,12 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
     // ---- Monzo OAuth in the browser ---------------------------------------------
     if (pathname === "/oauth/start" && method === "GET") {
       if (!config.oauth.clientId || !config.oauth.clientSecret) {
-        htmlMessage(res, 400, "Monzo client not set up", "Add your Monzo API client's ID and secret in setup first.");
+        htmlMessage(res, 400, "Monzo client not set up", "Add your Monzo API client's ID and secret in setup first.", basePath);
         return true;
       }
       const redirectTo = redirectUri(req);
       if (!redirectTo) {
-        htmlMessage(res, 400, "Unknown address", "Set PUBLIC_BASE_URL on the server to the address you open this page on.");
+        htmlMessage(res, 400, "Unknown address", "Set PUBLIC_BASE_URL on the server to the address you open this page on.", basePath);
         return true;
       }
       // Where to land afterwards: the setup steps or the settings page.
@@ -299,24 +331,25 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       const clear = { "Set-Cookie": auth.clearCookie(OAUTH_STATE_COOKIE) };
       if (!expectedState || url.searchParams.get("state") !== expectedState) {
         res.setHeader("Set-Cookie", clear["Set-Cookie"]);
-        htmlMessage(res, 400, "Login failed", "The login link expired or did not match. Start again from settings.");
+        htmlMessage(res, 400, "Login failed", "The login link expired or did not match. Start again from settings.", basePath);
         return true;
       }
       const code = url.searchParams.get("code");
       if (!code) {
-        htmlMessage(res, 400, "Login failed", `Monzo returned: ${url.searchParams.get("error") ?? "no code"}`);
+        htmlMessage(res, 400, "Login failed", `Monzo returned: ${url.searchParams.get("error") ?? "no code"}`, basePath);
         return true;
       }
       try {
         const tokens = await exchangeAuthorizationCode({ ...config.oauth, redirectUri: redirectUri(req)! }, code);
         await deps.tokenStore.save(tokens);
+        await deps.settings?.markAwaitingApproval(true);
         log.info("connected Monzo account via web", { user_id: tokens.user_id });
       } catch (err) {
         log.error("oauth code exchange failed", { error: err instanceof Error ? err.message : String(err) });
-        htmlMessage(res, 502, "Login failed", "Could not exchange the code with Monzo. Check the client secret, and the server logs.");
+        htmlMessage(res, 502, "Login failed", "Could not exchange the code with Monzo. Check the client secret, and the server logs.", basePath);
         return true;
       }
-      redirect(res, `/#/${next === "setup" ? "setup" : "settings"}?connected=1`, clear);
+      redirect(res, `${pathTo("/")}#/${next === "setup" ? "setup" : "settings"}?connected=1`, clear);
       return true;
     }
 
@@ -342,6 +375,12 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
           configured: Boolean(config.oauth.clientId && config.oauth.clientSecret),
           redirect_uri: redirectUri(req),
         },
+        reauth: deps.reauth
+          ? deps.reauth.snapshot(await lastSyncAt(), {
+            connected: monzoState.state === "connected",
+            needsApproval: monzoState.state === "needs_approval" || monzoState.state === "expired",
+          })
+          : null,
         locked: settingsLocked(),
         database: Boolean(deps.queries),
         sync: deps.queries ? await deps.queries.syncState() : [],
@@ -349,7 +388,7 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
         agent: {
           available: Boolean(deps.mcpAvailable),
           mcp_enabled: Boolean(deps.mcpAvailable && (deps.settings?.agentEnabled ?? config.agentApiToken)),
-          mcp_url: `${publicOrigin(req) ?? ""}/mcp`,
+          mcp_url: `${publicOrigin(req) ?? ""}${pathTo("/mcp")}`,
           tokens: deps.settings?.listAgentTokens() ?? [],
           /** Tokens can be made and revoked here (not when settings come only from the environment). */
           manageable: Boolean(deps.settings),

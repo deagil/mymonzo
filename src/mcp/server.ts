@@ -14,7 +14,12 @@ Use wait_for_transactions to react to new payments as they happen.`;
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const isoDate = z.string().describe("RFC 3339 timestamp or YYYY-MM-DD");
 
-export function createMcpServer(tools: AgentTools): McpServer {
+export interface McpServerExtras {
+  /** Optional Monzo connection / SCA expiry snapshot for the `connection_status` tool. */
+  connectionStatus?: () => Promise<object>;
+}
+
+export function createMcpServer(tools: AgentTools, extras: McpServerExtras = {}): McpServer {
   const server = new McpServer({ name: "mymonzo", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
@@ -86,6 +91,22 @@ export function createMcpServer(tools: AgentTools): McpServer {
       annotations: { readOnlyHint: true },
     },
     async () => json(await tools.accountOverview()),
+  );
+
+  const connectionStatus = extras.connectionStatus ?? (async () => ({
+    days_left: null,
+    expires_at: null,
+    last_sync: null,
+    status: "unknown",
+  }));
+  server.registerTool(
+    "connection_status",
+    {
+      description:
+        "Monzo connection health for this instance: days_left and expires_at for the 90-day in-app approval, last_sync, and status (ok, warning, expired, needs_approval, not_connected, unknown).",
+      annotations: { readOnlyHint: true },
+    },
+    async () => json(await connectionStatus()),
   );
 
   server.registerTool(

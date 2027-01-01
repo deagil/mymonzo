@@ -299,6 +299,7 @@ dl.fields.compact { margin: 12px 0 0; font-size: 13px; gap: 4px 12px; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 .banner { padding: 12px 16px; border-radius: 12px; background: var(--accent-wash); margin-bottom: 16px; font-size: 14px; }
 .banner.warn { background: color-mix(in srgb, var(--warning) 18%, transparent); }
+.banner.critical { background: color-mix(in srgb, var(--critical) 16%, transparent); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 /* ---- Accounts --------------------------------------------------------- */

@@ -91,6 +91,8 @@ export class SyncScheduler {
       log: Logger;
       intervalMs: number;
       reconcileDays: number;
+      /** Called when a sync fails, e.g. to notice that Monzo needs re-approval. */
+      onError?: (err: unknown) => void;
     },
   ) {}
 
@@ -123,10 +125,12 @@ export class SyncScheduler {
             const error = err instanceof Error ? err.message : String(err);
             this.deps.log.error("database sync failed", { account: account.id, error });
             await this.deps.repo.recordSync(account.id, { error }).catch(() => {});
+            this.deps.onError?.(err);
           }
         }
       } catch (err) {
         this.deps.log.error("database sync failed", { error: err instanceof Error ? err.message : String(err) });
+        this.deps.onError?.(err);
       } finally {
         this.running = undefined;
       }

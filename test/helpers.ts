@@ -69,6 +69,12 @@ export function config(overrides: Partial<AppConfig> = {}): AppConfig {
     agentApiToken: undefined,
     agentDatabaseUrl: undefined,
     trustProxy: false,
+    basePath: "",
+    profileName: "default",
+    reauthWebhookUrl: undefined,
+    reauthWebhookSecret: undefined,
+    reauthWarnDays: [14, 7, 3, 1],
+    reauthValidityDays: 90,
     ...overrides,
   };
 }

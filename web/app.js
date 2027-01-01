@@ -4,6 +4,17 @@
 const app = document.getElementById("app");
 const toasts = document.getElementById("toasts");
 
+/** Prefix when this instance is served under BASE_PATH (e.g. /dylan/). Empty at the site root. */
+function detectBase() {
+  const path = location.pathname || "/";
+  if (path === "/" || path === "") return "";
+  return path.endsWith("/") ? path.slice(0, -1) : path.replace(/\/[^/]*$/, "");
+}
+const BASE = detectBase();
+function url(path) {
+  return path.startsWith("/") ? `${BASE}${path}` : path;
+}
+
 // ---------------------------------------------------------------- helpers
 
 function h(tag, props = {}, ...children) {
@@ -45,7 +56,7 @@ class HttpError extends Error {
   }
 }
 async function api(path, { method = "GET", body } = {}) {
-  const res = await fetch(path, {
+  const res = await fetch(url(path), {
     method,
     credentials: "same-origin",
     headers: body !== undefined || method !== "GET" ? { "Content-Type": "application/json" } : {},
@@ -202,6 +213,17 @@ function route() {
   return { path, params: new URLSearchParams(query) };
 }
 
+function reauthBanner() {
+  const r = state.session?.reauth;
+  if (!r || (r.status !== "warning" && r.status !== "expired" && r.status !== "needs_approval")) return null;
+  if (r.status === "needs_approval" && (r.days_left === null || r.days_left > 14)) return null;
+  const expired = r.status === "expired" || r.status === "needs_approval" || (r.days_left !== null && r.days_left <= 0);
+  const text = expired
+    ? "Monzo access has expired or needs approval again. Open Settings, reconnect, and approve in the Monzo app."
+    : `Monzo will need re-approval in ${r.days_left} day${r.days_left === 1 ? "" : "s"} (every 90 days). Reconnect from Settings before it expires.`;
+  return h("div", { class: `banner ${expired ? "critical" : "warn"}`, role: "status" }, text, " ", h("a", { href: "#/settings", text: "Settings" }));
+}
+
 function shell(content) {
   const { path } = route();
   const link = (href, label, match) =>
@@ -209,6 +231,7 @@ function shell(content) {
   const live = h("span", { class: "live", id: "live", "data-state": state.live ? "on" : "off", title: "Real-time updates" },
     h("span", { class: "live-dot" }), h("span", { text: state.live ? "Live" : "Offline" }));
   return [
+    reauthBanner(),
     h("header", { class: "topbar" },
       h("a", { class: "brand", href: "#/" }, h("span", { class: "brand-mark", "aria-hidden": "true", text: "m" }), "mymonzo"),
       h("nav", { class: "nav", "aria-label": "Main" },
@@ -231,7 +254,7 @@ function setLive(on) {
 
 function connectEvents() {
   if (state.events || !state.session?.database) return;
-  const es = new EventSource("/api/events");
+  const es = new EventSource(url("/api/events"));
   state.events = es;
   es.onopen = () => setLive(true);
   es.onerror = () => setLive(false);
@@ -892,7 +915,7 @@ function setupView() {
       body: () => [
         m.state === "expired" ? h("p", { class: "banner warn", text: "Your Monzo login has expired. Connect again." }) : null,
         h("p", { text: "You'll go to Monzo, enter your email address, and Monzo emails you a link. Open that link on this device to come back here." }),
-        h("div", { class: "setting-actions" }, h("a", { class: "btn primary", href: "/oauth/start?next=setup", text: "Connect Monzo" })),
+        h("div", { class: "setting-actions" }, h("a", { class: "btn primary", href: url("/oauth/start?next=setup"), text: "Connect Monzo" })),
       ],
     });
 
@@ -1015,7 +1038,7 @@ function settingsView() {
       error: ["critical", "Error talking to Monzo"],
     }[m.state];
     const connect = st.oauth.configured
-      ? h("a", { class: m.state === "connected" ? "btn" : "btn primary", href: "/oauth/start", text: m.state === "connected" ? "Reconnect" : "Connect Monzo" })
+      ? h("a", { class: m.state === "connected" ? "btn" : "btn primary", href: url("/oauth/start"), text: m.state === "connected" ? "Reconnect" : "Connect Monzo" })
       : h("a", { class: "btn primary", href: "#/setup", text: "Set up" });
 
     const monzoCard = h("div", { class: "card" },
@@ -1222,7 +1245,7 @@ async function uploadExport(text, dryRun, account) {
   const p = new URLSearchParams();
   if (dryRun) p.set("dry_run", "1");
   if (account) p.set("account", account);
-  const res = await fetch(`/api/import${p.size ? `?${p}` : ""}`, {
+  const res = await fetch(url(`/api/import${p.size ? `?${p}` : ""}`), {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "text/csv" },
@@ -1335,6 +1358,14 @@ function render() {
 async function boot() {
   try {
     state.session = await api("/api/session");
+    if (state.session.authenticated) {
+      try {
+        const st = await api("/api/status");
+        state.session.reauth = st.reauth;
+      } catch {
+        // Banner is optional.
+      }
+    }
   } catch (err) {
     app.replaceChildren(h("main", { class: "message-page" }, h("h1", { text: "Can't reach the server" }), h("p", { text: err.message })));
     return;
