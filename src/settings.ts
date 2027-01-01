@@ -19,6 +19,12 @@ export interface StoredSettings {
   agent_tokens?: StoredAgentToken[];
   /** The single token older versions kept in plain text. Moved into `agent_tokens` on start. */
   agent_api_token?: string;
+  /** When Monzo in-app SCA approval last succeeded for this instance. */
+  sca_approved_at?: string;
+  /** True after OAuth until the first successful Monzo API call (user still needs to approve). */
+  sca_awaiting_approval?: boolean;
+  /** Thresholds already notified for the current approval cycle (`14`, `7`, `expired`, …). */
+  reauth_webhooks_sent?: { cycle: string; thresholds: string[] };
 }
 
 /** An MCP token as saved: only its SHA-256 hash is kept, so the file can't be used to connect. */
@@ -306,6 +312,38 @@ export class InstanceSettings {
    * Check a token sent to the MCP endpoint. Returns the matching token's id, or undefined.
    * Records when each token was last used (written to disk at most once an hour per token).
    */
+  approvedAt(): string | undefined {
+    return this.stored.sca_approved_at;
+  }
+
+  awaitingApproval(): boolean {
+    return Boolean(this.stored.sca_awaiting_approval);
+  }
+
+  sentThresholds(): string[] {
+    return this.stored.reauth_webhooks_sent?.thresholds ?? [];
+  }
+
+  cycleId(): string | undefined {
+    return this.stored.reauth_webhooks_sent?.cycle;
+  }
+
+  async recordApproval(at: string): Promise<void> {
+    await this.update({ sca_approved_at: at, sca_awaiting_approval: false, reauth_webhooks_sent: { cycle: at, thresholds: [] } });
+  }
+
+  async markAwaitingApproval(awaiting: boolean): Promise<void> {
+    await this.update({ sca_awaiting_approval: awaiting || undefined });
+  }
+
+  async markThresholdSent(threshold: string, cycleId: string): Promise<void> {
+    await this.update((current) => {
+      const prev = current.reauth_webhooks_sent?.cycle === cycleId ? current.reauth_webhooks_sent.thresholds : [];
+      const thresholds = prev.includes(threshold) ? prev : [...prev, threshold];
+      return { reauth_webhooks_sent: { cycle: cycleId, thresholds } };
+    });
+  }
+
   verifyAgentToken(given: string): string | undefined {
     if (!given) return undefined;
     if (this.config.agentApiToken && safeEqual(given, this.config.agentApiToken)) return ENV_AGENT_TOKEN_ID;

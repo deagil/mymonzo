@@ -39,6 +39,8 @@ export interface WebAuthOptions {
   sessionTtlMs?: number;
   /** Trust X-Forwarded-For for the client address (behind a reverse proxy). */
   trustProxy?: boolean;
+  /** Cookie Path. Default `/`. Set to BASE_PATH when the app is served under a prefix. */
+  cookiePath?: string;
 }
 
 /**
@@ -84,7 +86,7 @@ export class WebAuth {
   }
 
   cookie(name: string, value: string, maxAgeMs: number): string {
-    const parts = [`${name}=${encodeURIComponent(value)}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${Math.floor(maxAgeMs / 1000)}`];
+    const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${this.opts.cookiePath || "/"}`, "HttpOnly", "SameSite=Lax", `Max-Age=${Math.floor(maxAgeMs / 1000)}`];
     if (this.opts.secureCookies) parts.push("Secure");
     return parts.join("; ");
   }

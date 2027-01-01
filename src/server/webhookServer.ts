@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { stripBasePath } from "../basePath.js";
 import type { WebhookDispatcher } from "../handlers/dispatcher.js";
 import type { Logger } from "../handlers/types.js";
 import type { MonzoClient } from "../monzo/client.js";
@@ -24,6 +25,8 @@ export interface WebhookServerOptions {
    * A route returns true when it handled the request.
    */
   routes?: RouteHandler[];
+  /** When set, requests under this prefix are stripped before routing. `/healthz` stays at the root. */
+  basePath?: string;
 }
 
 export type RouteHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean;
@@ -98,8 +101,23 @@ export function createWebhookServer(opts: WebhookServerOptions): Server & { idle
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    const basePath = opts.basePath ?? "";
 
-    if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, { ok: true });
+    if (req.method === "GET" && (url.pathname === "/healthz" || url.pathname === `${basePath}/healthz`)) {
+      return send(res, 200, { ok: true });
+    }
+
+    if (basePath && url.pathname === basePath) {
+      res.writeHead(302, { Location: `${basePath}/${url.search}`, "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
+
+    if (basePath) {
+      const stripped = stripBasePath(basePath, url.pathname);
+      if (stripped === undefined) return send(res, 404, "Not found");
+      url.pathname = stripped;
+    }
 
     if (!url.pathname.startsWith(WEBHOOK_PREFIX)) {
       try {

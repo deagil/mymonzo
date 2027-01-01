@@ -273,9 +273,15 @@ directory (real environment variables win); the Docker deployment reads `deploy/
 | --- | --- | --- |
 | `PORT` | `3000` | Port for the web interface, webhooks and `/healthz` |
 | `WEBHOOK_SECRET` | generated on first start | Random secret in the webhook path |
-| `PUBLIC_BASE_URL` | unset | Public HTTPS URL that reaches `PORT` (a tunnel or your domain). Needed to register webhooks. The deployment sets it from `DOMAIN` |
+| `PUBLIC_BASE_URL` | unset | Public HTTPS URL that reaches `PORT` (a tunnel or your domain). Needed to register webhooks. The deployment sets it from `DOMAIN`. Use the origin only (no path); combine with `BASE_PATH` when the app is mounted under a prefix |
+| `BASE_PATH` | unset | Serve the UI, API, OAuth callback and `/mcp` under this prefix, e.g. `/dylan`. `/healthz` stays at the root for container checks |
 | `SPEND_ALERT_THRESHOLD_PENCE` | `5000` | Feed item for single spends of this many pence or more; `0` disables |
 | `FEED_IMAGE_URL` | a placeholder icon | Image shown on feed items |
+| `PROFILE_NAME` | `default` | Name included in re-auth webhook payloads |
+| `REAUTH_WEBHOOK_URL` | unset | Optional URL that receives JSON reminders before Monzo's 90-day in-app re-approval |
+| `REAUTH_WEBHOOK_SECRET` | unset | Optional secret sent as `X-Reauth-Secret` and `X-Reauth-Signature: sha256=<hmac>` |
+| `REAUTH_WARN_DAYS` | `14,7,3,1` | Days before expiry when reminders fire, once each per approval cycle |
+| `REAUTH_VALIDITY_DAYS` | `90` | Assumed length of a Monzo SCA approval (Monzo does not expose the real expiry) |
 
 **Database**
 
@@ -293,6 +299,7 @@ directory (real environment variables win); the Docker deployment reads `deploy/
 | `WEB_PASSWORD` | from setup | Password for the web interface |
 | `SESSION_SECRET` | derived | Key for signing session cookies. Default: derived from the password and the webhook secret |
 | `AGENT_API_TOKEN` | unset | An extra bearer token for the MCP endpoint at `/mcp`, alongside any made in Settings |
+| `MCP_TOKEN` | unset | Alias for `AGENT_API_TOKEN` |
 | `TRUST_PROXY` | unset | Set to `1` behind a reverse proxy, so login rate limiting uses `X-Forwarded-For` (and, without `PUBLIC_BASE_URL`, the redirect URL uses `X-Forwarded-Proto` and `-Host`) |
 
 ## Receiving transaction webhooks
@@ -464,6 +471,7 @@ It reads `DATABASE_URL` (or `AGENT_DATABASE_URL`) from `.env`. Tools:
 | `search_transactions` | Filter by text, category, dates, amount range, direction, status |
 | `spending_summary` | Spending grouped by category, merchant, day, week or month |
 | `account_overview` | Balances, pots, how much history is stored, sync health |
+| `connection_status` | Monzo SCA window: `days_left`, `expires_at`, `last_sync`, `status` |
 | `describe_database` | Tables, views, columns and their documentation |
 | `run_sql` | Any single read-only SQL statement |
 | `wait_for_transactions` | Blocks until new or changed transactions arrive (LISTEN/NOTIFY), then returns them |
@@ -598,6 +606,7 @@ Contributions are welcome. Please open an issue to discuss larger changes first,
 - Amounts are integers in minor units (pence); negative means money out.
 - After the first 5 minutes of a login, transaction history is limited to the last 90 days.
 - Access tokens last about 6 hours. Only confidential clients get refresh tokens, which are single use.
+- Monzo asks you to re-approve a developer client in the app about every 90 days and does not expose the expiry. mymonzo records the last successful approval, shows a banner from 14 days out, and can POST `REAUTH_WEBHOOK_URL`.
 
 ## License
 

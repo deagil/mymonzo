@@ -94,7 +94,13 @@ describe("web server", () => {
     const monzo = new MonzoClient({ tokenStore, oauth: cfg.oauth });
     const auth = new WebAuth({ checkPassword: (p) => p === "pw", secret: "k", secureCookies: false });
     const routes = [];
-    if (opts.mcp && pool) routes.push(createMcpRoute(() => new AgentTools(pool!), { agentEnabled: true, verifyAgentToken: (t) => (["agent-secret", "second-client"].includes(t) ? t : undefined) }));
+    if (opts.mcp && pool) {
+      routes.push(createMcpRoute(
+        () => new AgentTools(pool!),
+        { agentEnabled: true, verifyAgentToken: (t) => (["agent-secret", "second-client"].includes(t) ? t : undefined) },
+        { connectionStatus: async () => ({ days_left: 80, expires_at: "2026-04-01T00:00:00.000Z", last_sync: null, status: "ok", profile: "default" }) },
+      ));
+    }
     routes.push(createWebRoutes({
       config: cfg, auth, monzo, tokenStore, log: silentLogger, staticDir,
       queries: opts.db && pool ? new DashboardQueries(pool) : undefined,
@@ -127,6 +133,36 @@ describe("web server", () => {
     expect(crossSite.status).toBe(403);
     // Webhooks still work alongside the web routes.
     expect((await fetch(`${base}/webhooks/monzo/wrong`, { method: "POST" })).status).toBe(404);
+  });
+
+  it("serves the UI under BASE_PATH", async () => {
+    const cfg = config({
+      webPassword: "pw",
+      publicBaseUrl: "https://money.example",
+      basePath: "/dylan",
+      oauth: { clientId: "c", clientSecret: "s", redirectUri: "https://money.example/oauth/callback" },
+    });
+    const tokenStore = new MemoryTokenStore(tokens());
+    const monzo = new MonzoClient({ tokenStore, oauth: cfg.oauth });
+    const auth = new WebAuth({ checkPassword: (p) => p === "pw", secret: "k", secureCookies: false, cookiePath: "/dylan" });
+    const routes = [createWebRoutes({ config: cfg, auth, monzo, tokenStore, log: silentLogger, staticDir })];
+    server = createWebhookServer({ dispatcher: new WebhookDispatcher({ monzo, config: cfg, log: silentLogger }), webhookSecret: "s3cret", log: silentLogger, routes, basePath: "/dylan" });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    expect((await fetch(`${origin}/healthz`)).status).toBe(200);
+    const redirect = await fetch(`${origin}/dylan`, { redirect: "manual" });
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe("/dylan/");
+    await writeFile(join(staticDir, "index.html"), '<!doctype html><link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>');
+    const index = await fetch(`${origin}/dylan/`);
+    expect(index.status).toBe(200);
+    const html = await index.text();
+    expect(html).toContain('href="/dylan/styles.css"');
+    expect(html).toContain('src="/dylan/app.js"');
+    expect((await fetch(`${origin}/`)).status).toBe(404);
+    const login = await fetch(`${origin}/dylan/api/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: "pw" }) });
+    expect(login.status).toBe(200);
+    expect(login.headers.get("set-cookie")).toMatch(/Path=\/dylan/);
   });
 
   it("connects Monzo through OAuth in the browser", async () => {
@@ -248,6 +284,17 @@ describe("web server", () => {
 
       const crossSite = await fetch(`${base}/api/import?account=acc_x`, { method: "POST", headers: { cookie, Origin: "https://evil.example" }, body: csv });
       expect(crossSite.status).toBe(403);
+    });
+
+    it("lists connection_status among the MCP tools", async () => {
+      const { base } = await start({ db: true, mcp: true });
+      const res = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer agent-secret" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      });
+      const body = (await res.json()) as { result: { tools: Array<{ name: string }> } };
+      expect(body.result.tools.map((t) => t.name)).toContain("connection_status");
     });
 
     it("serves MCP over HTTP with a bearer token", async () => {

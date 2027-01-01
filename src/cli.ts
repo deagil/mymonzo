@@ -342,7 +342,7 @@ async function main(argv: string[]): Promise<void> {
       }
     }
     case "serve": {
-      const { server, pool, scheduler, close } = await createApp({ config, settings, log: consoleLogger, tokenStore });
+      const { server, pool, scheduler, reauth, close } = await createApp({ config, settings, log: consoleLogger, tokenStore });
       if (pool) {
         const applied = await migrate(pool);
         if (applied.length) consoleLogger.info("applied database migrations", { applied });
@@ -375,6 +375,7 @@ async function main(argv: string[]): Promise<void> {
         consoleLogger.warn("no Monzo client yet: log in to the web interface to finish setup", { url: webUrl });
       }
       if (pool) scheduler?.start();
+      reauth.start();
       const shutdown = () => {
         consoleLogger.info("shutting down");
         server.close(async () => {

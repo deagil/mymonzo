@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { normalizeBasePath } from "./basePath.js";
 import type { OAuthClientConfig } from "./monzo/oauth.js";
+import { parseWarnDays, SCA_VALIDITY_DAYS } from "./reauth.js";
 
 export interface AppConfig {
   /** Client ID and secret are empty until set (by environment variables or the setup wizard). */
@@ -40,6 +42,18 @@ export interface AppConfig {
   agentDatabaseUrl: string | undefined;
   /** Trust X-Forwarded-For (set when behind a reverse proxy such as Caddy). */
   trustProxy: boolean;
+  /** URL prefix this instance is served under, e.g. `/dylan`. Empty at the root. */
+  basePath: string;
+  /** Name included in re-auth webhook payloads. Default: `default`. */
+  profileName: string;
+  /** Optional URL that receives Monzo re-approval reminders. */
+  reauthWebhookUrl: string | undefined;
+  /** Optional secret sent as `X-Reauth-Secret` and an HMAC signature. */
+  reauthWebhookSecret: string | undefined;
+  /** Days before the 90-day SCA window when reminders fire. */
+  reauthWarnDays: number[];
+  /** How long a Monzo in-app approval lasts. Monzo does not expose the real expiry. */
+  reauthValidityDays: number;
 }
 
 /** Load `.env` from the working directory (if present) without overriding real env vars. */
@@ -75,9 +89,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     syncReconcileDays: Number(env.SYNC_RECONCILE_DAYS ?? 14),
     webPassword: env.WEB_PASSWORD || undefined,
     sessionSecret: env.SESSION_SECRET || undefined,
-    agentApiToken: env.AGENT_API_TOKEN || undefined,
+    agentApiToken: env.AGENT_API_TOKEN || env.MCP_TOKEN || undefined,
     agentDatabaseUrl: env.AGENT_DATABASE_URL || undefined,
     trustProxy: ["1", "true", "yes"].includes((env.TRUST_PROXY ?? "").toLowerCase()),
+    basePath: normalizeBasePath(env.BASE_PATH),
+    profileName: (env.PROFILE_NAME ?? "").trim() || "default",
+    reauthWebhookUrl: env.REAUTH_WEBHOOK_URL || undefined,
+    reauthWebhookSecret: env.REAUTH_WEBHOOK_SECRET || undefined,
+    reauthWarnDays: parseWarnDays(env.REAUTH_WARN_DAYS),
+    reauthValidityDays: Number(env.REAUTH_VALIDITY_DAYS ?? SCA_VALIDITY_DAYS) || SCA_VALIDITY_DAYS,
   };
 }
 
@@ -88,5 +108,6 @@ export function webhookPath(secret: string): string {
 export function webhookUrl(config: AppConfig): string {
   if (!config.publicBaseUrl) throw new Error("PUBLIC_BASE_URL must be set to register a webhook.");
   if (!config.webhookSecret) throw new Error("No webhook secret yet: start the server once (it creates one) or set WEBHOOK_SECRET.");
-  return `${config.publicBaseUrl}${webhookPath(config.webhookSecret)}`;
+  const prefix = config.basePath ?? "";
+  return `${config.publicBaseUrl}${prefix}${webhookPath(config.webhookSecret)}`;
 }
