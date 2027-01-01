@@ -207,7 +207,8 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       window_ms: FULL_HISTORY_WINDOW_MS,
       full_history_status: history,
       full_history_imported_at: importedAt ?? null,
-      needs_full_history: tokensPresent && history !== "ok",
+      verified: Boolean(deps.settings?.fullHistoryVerified()),
+      needs_full_history: tokensPresent && !deps.settings?.fullHistoryVerified(),
     };
   }
 
@@ -478,12 +479,14 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       if (!deps.scheduler) return json(res, 503, { error: "Sync is not available." }), true;
       const body = await readJson(req);
       const full = body.full === true;
-      await deps.scheduler.runOnce({ full });
+      if (full) await deps.settings?.markFullHistoryStarted();
+      const summary = await deps.scheduler.runOnce({ full });
       const sync = await queries.syncState();
       if (full) {
-        const failed = sync.some((row: { last_error?: string | null }) => row.last_error);
         const windowOpen = fullHistoryWindowOpen(deps.settings?.oauthAt());
-        await deps.settings?.recordFullHistory(failed ? "failed" : windowOpen ? "ok" : "window_missed");
+        if (summary.complete) await deps.settings?.recordFullHistory("ok");
+        else if (!windowOpen) await deps.settings?.recordFullHistory("window_missed");
+        else await deps.settings?.recordFullHistory("failed");
       }
       json(res, 200, { sync, connect: connectStatus(Boolean(await deps.tokenStore.load())) });
       return true;
