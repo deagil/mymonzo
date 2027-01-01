@@ -144,6 +144,7 @@ describe("AUTH_MODE=proxy and forwarded CSRF", () => {
     const { settings } = await start({}, new MemoryTokenStore(tokens()));
     await settings.recordFullHistory("ok");
     expect(settings.fullHistoryStatus()).toBe("ok");
+    expect(settings.fullHistoryVerified()).toBe(true);
     await settings.recordOauth(new Date().toISOString());
     expect(settings.fullHistoryStatus()).toBeUndefined();
     expect(settings.oauthAt()).toBeDefined();

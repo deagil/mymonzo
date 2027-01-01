@@ -146,9 +146,11 @@ Open <http://localhost:3000>. The setup page takes you through:
    app and keep the page open, press **I'm ready, connect Monzo**. Enter your email address at Monzo and click
    the magic link it emails you.
 4. **Approve access in the Monzo app** (Strong Customer Authentication). Keep the setup page open: it waits
-   until approval is detected, then imports full history immediately. Monzo only returns more than 90 days of
-   history in the first 5 minutes after you connect. If that window was missed, use **Reconnect and re-import
-   full history**. You can also [import Monzo's CSV export](#importing-history-from-monzos-export) at any time.
+   until approval is detected, then imports full history immediately. The import pages from the account open
+   date; it is only marked complete when that walk finishes. Monzo only returns more than 90 days of
+   history in the first 5 minutes after you connect. If that window was missed, or Settings shows that full
+   history is not imported, use **Reconnect and re-import full history**. You can also
+   [import Monzo's CSV export](#importing-history-from-monzos-export) at any time.
 6. **Real-time updates** (optional): needs a public HTTPS address; see [webhooks](#receiving-transaction-webhooks).
    Without them the server re-syncs every 15 minutes, so new transactions still appear on their own.
 

@@ -28,7 +28,14 @@ export interface StoredSettings {
   /** When a full-history import last succeeded. */
   full_history_imported_at?: string;
   /** Outcome of the last full-history attempt after OAuth. */
-  full_history_status?: "ok" | "window_missed" | "failed";
+  full_history_status?: "ok" | "window_missed" | "failed" | "in_progress";
+  /**
+   * True only when a full import paged from the account start. Older installs marked `ok` after a
+   * one-month default fetch, so `ok` without this flag is treated as incomplete.
+   */
+  full_history_verified?: boolean;
+  /** Per-account resume cursor (next window start) while a full import is in progress. */
+  full_history_resume?: Record<string, string>;
   /** Thresholds already notified for the current approval cycle (`14`, `7`, `expired`, …). */
   reauth_webhooks_sent?: { cycle: string; thresholds: string[] };
 }
@@ -354,18 +361,54 @@ export class InstanceSettings {
     return this.stored.full_history_status;
   }
 
+  fullHistoryVerified(): boolean {
+    return this.stored.full_history_status === "ok" && this.stored.full_history_verified === true;
+  }
+
+  fullHistoryResume(accountId: string): string | undefined {
+    return this.stored.full_history_resume?.[accountId];
+  }
+
   /** Record a fresh OAuth login. Clears any previous full-history result so reconnect can import again. */
   async recordOauth(at: string): Promise<void> {
     await this.update({
       monzo_oauth_at: at,
       full_history_imported_at: undefined,
       full_history_status: undefined,
+      full_history_verified: undefined,
+      full_history_resume: undefined,
     });
   }
 
-  async recordFullHistory(status: NonNullable<StoredSettings["full_history_status"]>, at = new Date().toISOString()): Promise<void> {
-    if (status === "ok") await this.update({ full_history_status: "ok", full_history_imported_at: at });
-    else await this.update({ full_history_status: status, full_history_imported_at: undefined });
+  async markFullHistoryStarted(): Promise<void> {
+    await this.update({
+      full_history_status: "in_progress",
+      full_history_imported_at: undefined,
+      full_history_verified: undefined,
+    });
+  }
+
+  async saveFullHistoryResume(accountId: string, nextSince: string): Promise<void> {
+    await this.update((current) => ({
+      full_history_resume: { ...(current.full_history_resume ?? {}), [accountId]: nextSince },
+    }));
+  }
+
+  async recordFullHistory(status: Exclude<NonNullable<StoredSettings["full_history_status"]>, "in_progress">, at = new Date().toISOString()): Promise<void> {
+    if (status === "ok") {
+      await this.update({
+        full_history_status: "ok",
+        full_history_imported_at: at,
+        full_history_verified: true,
+        full_history_resume: undefined,
+      });
+    } else {
+      await this.update({
+        full_history_status: status,
+        full_history_imported_at: undefined,
+        full_history_verified: undefined,
+      });
+    }
   }
 
   async markThresholdSent(threshold: string, cycleId: string): Promise<void> {

@@ -884,6 +884,22 @@ function historySummary(st) {
   return n ? `${n.toLocaleString("en-GB")} transactions stored` : null;
 }
 
+function earliestStored(st) {
+  return (st.sync ?? []).map((r) => r.earliest).filter(Boolean).sort()[0] ?? null;
+}
+
+function historySpanText(st) {
+  const earliest = earliestStored(st);
+  const verified = Boolean(st.connect?.verified);
+  const since = earliest ? dateYearFmt.format(new Date(earliest)) : null;
+  if (verified) return since ? `Full history imported, since ${since}.` : "Full history imported.";
+  if (st.connect?.full_history_status === "in_progress") {
+    return since ? `Full history import is incomplete. Earliest stored transaction: ${since}.` : "Full history import is incomplete.";
+  }
+  if (since) return `Full history is not imported. Earliest stored transaction: ${since}.`;
+  return "Full history is not imported yet.";
+}
+
 /** Guided setup: each step unlocks the next, driven by /api/status. */
 function setupView() {
   const el = h("div", { class: "setup" },
@@ -916,6 +932,7 @@ function setupView() {
       const failed = (r.sync ?? []).filter((x) => x.last_error);
       if (failed.length) importError = failed.map((x) => x.last_error).join("; ");
       else if (r.connect?.full_history_status === "window_missed") importError = "The 5-minute window closed before the full import finished.";
+      else if (!r.connect?.verified) importError = "The import finished without reaching the start of the account.";
       await loadAccounts();
     } catch (err) {
       importError = err.message;
@@ -936,7 +953,7 @@ function setupView() {
     const m = st.monzo;
     const hasTokens = !["no_client", "not_connected", "expired"].includes(m.state);
     const connect = st.connect ?? {};
-    const historyOk = connect.full_history_status === "ok";
+    const historyOk = Boolean(connect.verified);
     const needsReconnect = hasTokens && m.state === "connected" && connect.needs_full_history && !connect.window_open;
     const waitingApproval = hasTokens && m.state === "needs_approval";
     const shouldImport = st.database && m.state === "connected" && connect.window_open && connect.needs_full_history && !importing && !importError;
@@ -1018,7 +1035,7 @@ function setupView() {
           ];
         }
         if (m.state === "connected" && historyOk) {
-          return [h("p", { class: "banner", text: `Full history imported. ${historySummary(st) ?? ""}`.trim() })];
+          return [h("p", { class: "banner", text: `${historySpanText(st)} ${historySummary(st) ?? ""}`.trim() })];
         }
         if (m.state === "connected" && connect.window_open) {
           return [h("p", { text: "Approval detected. Starting the full history import…" })];
@@ -1128,6 +1145,7 @@ function settingsView() {
       h("h2", { text: "Monzo" }),
       h("p", { class: "sub", text: "Access to your account through the Monzo developer API." }),
       h("div", { class: `status ${statusText[0]}`, text: statusText[1] }),
+      m.state === "connected" ? h("p", { class: "small muted", text: historySpanText(st) }) : null,
       m.accounts?.length
         ? h("ul", { class: "small muted plain-list" }, m.accounts.map((a) => h("li", {}, a.name, " ", h("code", { text: a.id }))))
         : null,
@@ -1187,6 +1205,7 @@ function settingsView() {
           sync?.last_error
             ? h("div", { class: "status critical", text: "Last sync failed" })
             : h("div", { class: `status ${sync ? "good" : ""}`, text: sync ? `Synced ${relativeTime(sync.last_sync_at)}` : "Never synced" }),
+          h("p", { class: "small muted", text: historySpanText(st) }),
           sync ? h("p", { class: "small muted", text: `${sync.transactions.toLocaleString("en-GB")} transactions stored${sync.earliest ? `, since ${dateYearFmt.format(new Date(sync.earliest))}` : ""}.` }) : null,
           st.sync.length > 1
             ? h("ul", { class: "small muted plain-list" }, st.sync.map((r) =>

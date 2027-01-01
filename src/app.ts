@@ -98,6 +98,8 @@ export async function createApp(opts: AppOptions) {
         accounts: () => resolveAccounts(monzo, config),
         intervalMs: config.syncIntervalMinutes * 60_000,
         reconcileDays: config.syncReconcileDays,
+        resumeSince: (accountId) => settings.fullHistoryResume(accountId),
+        onWindowComplete: (accountId, nextSince) => settings.saveFullHistoryResume(accountId, nextSince),
         onError: (err) => {
           if (!settings.approvedAt() || settings.awaitingApproval()) return;
           if (err instanceof MonzoApiError && (err.needsAppApproval || err.isUnauthorized)) void reauth.notifyExpired();
