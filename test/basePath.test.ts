@@ -25,9 +25,10 @@ describe("BASE_PATH", () => {
   });
 
   it("reads BASE_PATH, PROFILE_NAME and MCP_TOKEN from the environment", () => {
-    const cfg = loadConfig({ BASE_PATH: "/dylan", PROFILE_NAME: "dylan", MCP_TOKEN: "tok" });
+    const cfg = loadConfig({ BASE_PATH: "/dylan", PROFILE_NAME: "dylan", MCP_TOKEN: "tok", AUTH_MODE: "proxy" });
     expect(cfg.basePath).toBe("/dylan");
     expect(cfg.profileName).toBe("dylan");
     expect(cfg.agentApiToken).toBe("tok");
+    expect(cfg.authMode).toBe("proxy");
   });
 });

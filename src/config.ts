@@ -42,6 +42,12 @@ export interface AppConfig {
   agentDatabaseUrl: string | undefined;
   /** Trust X-Forwarded-For (set when behind a reverse proxy such as Caddy). */
   trustProxy: boolean;
+  /**
+   * `proxy`: a reverse proxy (Umbrel app_proxy) already authenticated the browser, so the
+   * dashboard skips its setup-code and password screens. MCP still requires a bearer token.
+   * `password`: the usual setup-code + password login.
+   */
+  authMode: "password" | "proxy";
   /** URL prefix this instance is served under, e.g. `/dylan`. Empty at the root. */
   basePath: string;
   /** Name included in re-auth webhook payloads. Default: `default`. */
@@ -64,6 +70,13 @@ export function loadDotEnv(path = ".env"): void {
 function list(value: string | undefined): string[] | undefined {
   const items = (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   return items.length ? items : undefined;
+}
+
+export function parseAuthMode(env: NodeJS.ProcessEnv): AppConfig["authMode"] {
+  const mode = (env.AUTH_MODE ?? "").trim().toLowerCase();
+  if (mode === "proxy") return "proxy";
+  if (["1", "true", "yes"].includes((env.DISABLE_WEB_AUTH ?? "").toLowerCase())) return "proxy";
+  return "password";
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -92,6 +105,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     agentApiToken: env.AGENT_API_TOKEN || env.MCP_TOKEN || undefined,
     agentDatabaseUrl: env.AGENT_DATABASE_URL || undefined,
     trustProxy: ["1", "true", "yes"].includes((env.TRUST_PROXY ?? "").toLowerCase()),
+    authMode: parseAuthMode(env),
     basePath: normalizeBasePath(env.BASE_PATH),
     profileName: (env.PROFILE_NAME ?? "").trim() || "default",
     reauthWebhookUrl: env.REAUTH_WEBHOOK_URL || undefined,

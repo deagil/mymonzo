@@ -69,7 +69,7 @@ async function api(path, { method = "GET", body } = {}) {
     // empty body
   }
   if (res.status === 401 && path !== "/api/login" && path !== "/api/setup") {
-    renderLogin();
+    if (state.session?.auth_mode !== "proxy") renderLogin();
     throw new HttpError(401, "Not logged in");
   }
   if (!res.ok) throw new HttpError(res.status, data?.error ?? `Request failed (${res.status})`);
@@ -238,7 +238,7 @@ function shell(content) {
         link("/", "Overview", "/"), link("/transactions", "Transactions", "/transactions"), link("/settings", "Settings", "/settings")),
       h("div", { class: "topbar-right" },
         state.session?.database ? live : null,
-        h("button", { class: "btn ghost", onClick: logout, text: "Log out" }))),
+        state.session?.auth_mode === "proxy" ? null : h("button", { class: "btn ghost", onClick: logout, text: "Log out" }))),
     h("main", { id: "main" }, content),
   ];
 }
@@ -857,6 +857,33 @@ function monzoClientForm(st, onSaved) {
   h("div", {}, button), error);
 }
 
+function connectRedirectHelp(st) {
+  return st.oauth.redirect_uri
+    ? [h("p", { text: "Register this exact Redirect URL on the Monzo client:" }), copyable(st.oauth.redirect_uri)]
+    : [h("p", { class: "small", text: "The Redirect URL is unknown: set PUBLIC_BASE_URL on the server." })];
+}
+
+function connectReadyBody(st, { reconnect = false } = {}) {
+  return [
+    reconnect
+      ? h("p", { class: "banner warn", text: "The 5-minute full-history window was missed, or the last import only got recent transactions. Reconnect when you are ready to approve in the Monzo app." })
+      : null,
+    h("p", { text: "Do not leave this until you are ready. After you approve in the Monzo app, you have 5 minutes for the full history import. Keep this page open." }),
+    h("ol", { class: "instructions" },
+      h("li", { text: "Have the Monzo app open on your phone, ready to approve access." }),
+      h("li", { text: "Press the button below only when you can approve straight away and keep this page open." }),
+      h("li", { text: "You'll go to Monzo, enter your email address, and open the magic link on this device." })),
+    ...connectRedirectHelp(st),
+    h("div", { class: "setting-actions" },
+      h("a", { class: "btn primary", href: url("/oauth/start?next=setup"), text: reconnect ? "Reconnect and re-import full history" : "I'm ready, connect Monzo" })),
+  ];
+}
+
+function historySummary(st) {
+  const n = st.sync.reduce((a, r) => a + r.transactions, 0);
+  return n ? `${n.toLocaleString("en-GB")} transactions stored` : null;
+}
+
 /** Guided setup: each step unlocks the next, driven by /api/status. */
 function setupView() {
   const el = h("div", { class: "setup" },
@@ -868,6 +895,35 @@ function setupView() {
   const { params } = route();
   const justConnected = Boolean(params.get("connected"));
   let editingClient = false;
+  let poll = null;
+  let importing = false;
+  let importError = null;
+
+  function stopPoll() {
+    if (poll) {
+      clearInterval(poll);
+      poll = null;
+    }
+  }
+
+  async function importFullHistory() {
+    if (importing) return;
+    importing = true;
+    importError = null;
+    await load();
+    try {
+      const r = await api("/api/sync", { method: "POST", body: { full: true } });
+      const failed = (r.sync ?? []).filter((x) => x.last_error);
+      if (failed.length) importError = failed.map((x) => x.last_error).join("; ");
+      else if (r.connect?.full_history_status === "window_missed") importError = "The 5-minute window closed before the full import finished.";
+      await loadAccounts();
+    } catch (err) {
+      importError = err.message;
+    } finally {
+      importing = false;
+      await load();
+    }
+  }
 
   async function load() {
     let st;
@@ -879,7 +935,19 @@ function setupView() {
     }
     const m = st.monzo;
     const hasTokens = !["no_client", "not_connected", "expired"].includes(m.state);
-    const synced = st.sync.some((r) => r.last_sync_at);
+    const connect = st.connect ?? {};
+    const historyOk = connect.full_history_status === "ok";
+    const needsReconnect = hasTokens && m.state === "connected" && connect.needs_full_history && !connect.window_open;
+    const waitingApproval = hasTokens && m.state === "needs_approval";
+    const shouldImport = st.database && m.state === "connected" && connect.window_open && connect.needs_full_history && !importing && !importError;
+
+    if (waitingApproval) {
+      if (!poll) poll = setInterval(() => load(), 2000);
+    } else {
+      stopPoll();
+    }
+    if (shouldImport) void importFullHistory();
+
     const steps = [];
 
     // 1. API client
@@ -908,51 +976,61 @@ function setupView() {
         : null,
     });
 
-    // 2. Log in to Monzo
+    // 2. Explicit connect: never start OAuth until the user is ready.
     steps.push({
       title: "Connect your Monzo account",
-      done: hasTokens,
+      done: hasTokens && !needsReconnect,
       body: () => [
         m.state === "expired" ? h("p", { class: "banner warn", text: "Your Monzo login has expired. Connect again." }) : null,
-        h("p", { text: "You'll go to Monzo, enter your email address, and Monzo emails you a link. Open that link on this device to come back here." }),
-        h("div", { class: "setting-actions" }, h("a", { class: "btn primary", href: url("/oauth/start?next=setup"), text: "Connect Monzo" })),
+        ...connectReadyBody(st, { reconnect: needsReconnect || m.state === "expired" }),
       ],
     });
 
-    // 3. Approve in the app
+    // 3. Wait for in-app approval, then import full history.
     steps.push({
-      title: "Approve access in the Monzo app",
-      done: m.state === "connected",
-      body: () => [
-        h("p", { text: "Monzo asks you to confirm new connections in its app. Open the app, approve access for your client, then come back and check." }),
-        m.state === "error" ? h("p", { class: "small muted", text: m.error }) : null,
-        h("div", { class: "setting-actions" }, actionButton("Check again", load, "btn primary")),
-      ],
-      summary: m.accounts?.length ? m.accounts.map((a) => a.name).join(", ") : null,
+      title: "Approve in the Monzo app and import history",
+      done: m.state === "connected" && (!st.database || historyOk),
+      body: () => {
+        if (waitingApproval || (justConnected && m.state !== "connected" && m.state !== "error")) {
+          return [
+            h("p", { text: "Waiting for you to approve access in the Monzo app. Keep this page open." }),
+            h("p", { class: "small muted", text: "This page checks automatically. After approval, the full history import starts immediately." }),
+            m.state === "error" ? h("p", { class: "small muted", text: m.error }) : null,
+          ];
+        }
+        if (importing) {
+          return [
+            h("p", { text: "Importing your full history. This can take a few minutes. Keep this page open." }),
+            h("p", { class: "small muted", text: "Existing transactions are matched by their Monzo ID, so a re-import does not duplicate rows." }),
+          ];
+        }
+        if (importError) {
+          return [
+            h("p", { class: "banner critical", text: `Import failed: ${importError}` }),
+            ...connectReadyBody(st, { reconnect: true }),
+          ];
+        }
+        if (needsReconnect) {
+          return [
+            h("p", { class: "banner warn", text: "Full history was not imported. Monzo only shares more than 90 days in the first 5 minutes after you connect." }),
+            historySummary(st) ? h("p", { class: "small muted", text: historySummary(st) }) : null,
+            ...connectReadyBody(st, { reconnect: true }),
+          ];
+        }
+        if (m.state === "connected" && historyOk) {
+          return [h("p", { class: "banner", text: `Full history imported. ${historySummary(st) ?? ""}`.trim() })];
+        }
+        if (m.state === "connected" && connect.window_open) {
+          return [h("p", { text: "Approval detected. Starting the full history import…" })];
+        }
+        return [
+          h("p", { text: "After you connect, approve access in the Monzo app. This page will wait, then import your full history." }),
+        ];
+      },
+      summary: m.state === "connected" && historyOk
+        ? [m.accounts?.length ? m.accounts.map((a) => a.name).join(", ") : null, historySummary(st)].filter(Boolean).join(" · ")
+        : (m.accounts?.length ? m.accounts.map((a) => a.name).join(", ") : null),
     });
-
-    // 4. Load history
-    if (st.database) {
-      const full = justConnected;
-      steps.push({
-        title: "Load your transactions",
-        done: synced,
-        body: () => [
-          full
-            ? h("p", {}, "Monzo only shares history older than 90 days in the ", h("strong", { text: "first 5 minutes" }), " after you connect, so import everything now.")
-            : h("p", { text: "Load the last 90 days now. For older history, connect again and import straight away, or import Monzo's CSV export from Settings." }),
-          h("div", { class: "setting-actions" },
-            actionButton(full ? "Import full history" : "Load last 90 days", async () => {
-              const r = await api("/api/sync", { method: "POST", body: { full } });
-              const failed = r.sync.filter((x) => x.last_error);
-              toast(failed.length ? `Some accounts failed: ${failed.map((x) => x.last_error).join("; ")}` : "Transactions loaded.");
-              await loadAccounts();
-              await load();
-            }, "btn primary")),
-        ],
-        summary: synced ? `${st.sync.reduce((a, r) => a + r.transactions, 0).toLocaleString("en-GB")} transactions stored` : null,
-      });
-    }
 
     // 5. Webhook
     steps.push({
@@ -1002,7 +1080,7 @@ function setupView() {
     }
   }
 
-  return { el, init: load, refresh: () => load() };
+  return { el, init: load, refresh: () => load(), dispose: stopPoll };
 }
 
 // ---------------------------------------------------------------- settings
@@ -1012,7 +1090,7 @@ function settingsView() {
   const body = h("div", { class: "grid grid-2" }, h("p", { class: "muted", text: "Loading…" }));
   const { params } = route();
   if (params.get("connected")) {
-    el.append(h("div", { class: "banner", text: "Monzo account linked. Open the Monzo app and approve access for this client, then press “Check again”." }));
+    location.hash = "#/setup?connected=1";
   }
   el.append(body);
 
@@ -1037,8 +1115,13 @@ function settingsView() {
       expired: ["critical", "Login expired"],
       error: ["critical", "Error talking to Monzo"],
     }[m.state];
+    const needsHistory = Boolean(st.connect?.needs_full_history);
     const connect = st.oauth.configured
-      ? h("a", { class: m.state === "connected" ? "btn" : "btn primary", href: url("/oauth/start"), text: m.state === "connected" ? "Reconnect" : "Connect Monzo" })
+      ? h("a", {
+        class: m.state === "connected" && !needsHistory ? "btn" : "btn primary",
+        href: "#/setup",
+        text: m.state === "connected" && !needsHistory ? "Reconnect" : needsHistory && m.state === "connected" ? "Reconnect and re-import full history" : "Connect Monzo",
+      })
       : h("a", { class: "btn primary", href: "#/setup", text: "Set up" });
 
     const monzoCard = h("div", { class: "card" },
@@ -1048,7 +1131,7 @@ function settingsView() {
       m.accounts?.length
         ? h("ul", { class: "small muted plain-list" }, m.accounts.map((a) => h("li", {}, a.name, " ", h("code", { text: a.id }))))
         : null,
-      m.state === "needs_approval" ? h("p", { class: "small", text: "Monzo asks you to confirm new connections in its app (Strong Customer Authentication). Approve it there, then check again." }) : null,
+      m.state === "needs_approval" ? h("p", { class: "small", text: "Approve access in the Monzo app. Open Setup and keep that page open: the full history import starts as soon as approval is detected." }) : null,
       m.error ? h("p", { class: "small muted", text: m.error }) : null,
       h("dl", { class: "fields compact" },
         h("dt", { text: "Client ID" }), h("dd", {}, st.oauth.client_id ? h("code", { text: st.oauth.client_id }) : "Not set"),
@@ -1253,7 +1336,7 @@ async function uploadExport(text, dryRun, account) {
   });
   const data = await res.json().catch(() => null);
   if (res.status === 401) {
-    renderLogin();
+    if (state.session?.auth_mode !== "proxy") renderLogin();
     throw new HttpError(401, "Not logged in");
   }
   if (!res.ok) throw new HttpError(res.status, data?.error ?? `Import failed (${res.status})`);

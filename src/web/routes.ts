@@ -20,10 +20,13 @@ import { readBody, send, type RouteHandler } from "../server/webhookServer.js";
 import type { TokenStore } from "../store/tokenStore.js";
 import type { WebAuth } from "./auth.js";
 import { parseCookies } from "./auth.js";
+import { publicOrigin as requestPublicOrigin, sameOriginRequest } from "./csrf.js";
 import { RANGES, type DashboardQueries, type RangeKey } from "./queries.js";
 
 export const OAUTH_CALLBACK_PATH = "/oauth/callback";
 const OAUTH_STATE_COOKIE = "mm_oauth_state";
+/** Monzo only returns more than 90 days of history in this window after OAuth. */
+export const FULL_HISTORY_WINDOW_MS = 5 * 60_000;
 
 /** The browser app lives in web/ at the project root (same relative path from src/ and dist/). */
 export const DEFAULT_STATIC_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
@@ -101,18 +104,14 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
 }
 
-/** Reject cross-site state-changing requests (on top of SameSite=Lax cookies). */
-function sameOrigin(req: IncomingMessage): boolean {
-  const site = req.headers["sec-fetch-site"];
-  if (site && site !== "same-origin" && site !== "none") return false;
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try {
-    const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "");
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
+function sameOrigin(req: IncomingMessage, trustProxy: boolean): boolean {
+  return sameOriginRequest(req, trustProxy);
+}
+
+function fullHistoryWindowOpen(oauthAt: string | undefined, now = Date.now()): boolean {
+  if (!oauthAt) return false;
+  const started = Date.parse(oauthAt);
+  return Number.isFinite(started) && now - started < FULL_HISTORY_WINDOW_MS && now >= started;
 }
 
 const num = (v: string | null) => (v === null || v === "" || Number.isNaN(Number(v)) ? undefined : Number(v));
@@ -190,13 +189,26 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
    * address this page was opened on (e.g. http://localhost:3000 when running locally).
    */
   function publicOrigin(req: IncomingMessage): string | null {
-    if (config.publicBaseUrl) return config.publicBaseUrl;
-    const first = (v: string | string[] | undefined) => String(v ?? "").split(",")[0]!.trim();
-    const host = (config.trustProxy && first(req.headers["x-forwarded-host"])) || first(req.headers.host);
-    if (!/^[A-Za-z0-9.-]+(:\d+)?$|^\[[0-9A-Fa-f:.]+\](:\d+)?$/.test(host)) return null;
-    const forwardedProto = config.trustProxy ? first(req.headers["x-forwarded-proto"]) : "";
-    const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : "encrypted" in req.socket ? "https" : "http";
-    return `${proto}://${host}`;
+    return requestPublicOrigin(req, config.trustProxy, config.publicBaseUrl);
+  }
+
+  function proxyAuth(): boolean {
+    return config.authMode === "proxy";
+  }
+
+  function connectStatus(tokensPresent: boolean) {
+    const oauthAt = deps.settings?.oauthAt();
+    const importedAt = deps.settings?.fullHistoryImportedAt();
+    const history = deps.settings?.fullHistoryStatus() ?? null;
+    const windowOpen = fullHistoryWindowOpen(oauthAt);
+    return {
+      oauth_at: oauthAt ?? null,
+      window_open: windowOpen,
+      window_ms: FULL_HISTORY_WINDOW_MS,
+      full_history_status: history,
+      full_history_imported_at: importedAt ?? null,
+      needs_full_history: tokensPresent && history !== "ok",
+    };
   }
 
   function redirectUri(req: IncomingMessage): string | null {
@@ -206,7 +218,7 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
 
   const settingsLocked = () => ({
     monzo_client: deps.settings?.fromEnv.monzoClient ?? true,
-    password: deps.settings?.fromEnv.password ?? true,
+    password: proxyAuth() || (deps.settings?.fromEnv.password ?? true),
     agent_token: deps.settings?.fromEnv.agentToken ?? true,
   });
 
@@ -244,12 +256,13 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
 
     // ---- Session ---------------------------------------------------------
     if (pathname === "/api/session" && method === "GET") {
-      const setupRequired = deps.settings?.needsPassword ?? false;
-      const authenticated = !setupRequired && auth.isAuthenticated(req);
+      const setupRequired = !proxyAuth() && (deps.settings?.needsPassword ?? false);
+      const authenticated = proxyAuth() || (!setupRequired && auth.isAuthenticated(req));
       json(res, 200, {
         enabled: true,
         setup_required: setupRequired,
         authenticated,
+        auth_mode: config.authMode,
         database: Boolean(deps.queries),
         // Logged in, but Monzo isn't connected yet: the browser offers the setup steps.
         monzo_ready: authenticated ? Boolean(config.oauth.clientId && config.oauth.clientSecret && (await deps.tokenStore.load())) : undefined,
@@ -259,8 +272,8 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
     // First run: claim the install with the code from the server logs, and choose a password.
     if (pathname === "/api/setup" && method === "POST") {
       const settings = deps.settings;
-      if (!settings?.needsPassword) return json(res, 409, { error: "This server is already set up. Log in instead." }), true;
-      if (!sameOrigin(req)) return json(res, 403, { error: "Cross-site request refused" }), true;
+      if (proxyAuth() || !settings?.needsPassword) return json(res, 409, { error: "This server is already set up. Log in instead." }), true;
+      if (!sameOrigin(req, config.trustProxy)) return json(res, 403, { error: "Cross-site request refused" }), true;
       const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
       const code = typeof body.code === "string" ? body.code : "";
       const password = typeof body.password === "string" ? body.password : "";
@@ -277,8 +290,8 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       return true;
     }
     if (pathname === "/api/login" && method === "POST") {
-      if (deps.settings?.needsPassword) return json(res, 409, { error: "Finish setting up first.", setup_required: true }), true;
-      if (!sameOrigin(req)) return json(res, 403, { error: "Cross-site request refused" }), true;
+      if (!proxyAuth() && deps.settings?.needsPassword) return json(res, 409, { error: "Finish setting up first.", setup_required: true }), true;
+      if (!sameOrigin(req, config.trustProxy)) return json(res, 403, { error: "Cross-site request refused" }), true;
       const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
       const outcome = await auth.attemptLogin(req, typeof body.password === "string" ? body.password : "");
       if (outcome === "locked") return json(res, 429, { error: "Too many attempts. Try again in 15 minutes." }), true;
@@ -290,6 +303,8 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       return true;
     }
     if (pathname === "/api/logout" && method === "POST") {
+      if (!sameOrigin(req, config.trustProxy)) return json(res, 403, { error: "Cross-site request refused" }), true;
+      if (proxyAuth()) return json(res, 200, { ok: true }), true;
       json(res, 200, { ok: true }, { "Set-Cookie": auth.clearCookie() });
       return true;
     }
@@ -301,11 +316,11 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
     }
 
     // ---- Everything below needs a session -------------------------------------
-    if (deps.settings?.needsPassword || !auth.isAuthenticated(req)) {
+    if (!proxyAuth() && (deps.settings?.needsPassword || !auth.isAuthenticated(req))) {
       if (isOAuth) return redirect(res, pathTo("/")), true;
       return json(res, 401, { error: "Not logged in" }), true;
     }
-    if (method !== "GET" && !sameOrigin(req)) return json(res, 403, { error: "Cross-site request refused" }), true;
+    if (method !== "GET" && !sameOrigin(req, config.trustProxy)) return json(res, 403, { error: "Cross-site request refused" }), true;
 
     // ---- Monzo OAuth in the browser ---------------------------------------------
     if (pathname === "/oauth/start" && method === "GET") {
@@ -342,6 +357,7 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
       try {
         const tokens = await exchangeAuthorizationCode({ ...config.oauth, redirectUri: redirectUri(req)! }, code);
         await deps.tokenStore.save(tokens);
+        await deps.settings?.recordOauth(new Date().toISOString());
         await deps.settings?.markAwaitingApproval(true);
         log.info("connected Monzo account via web", { user_id: tokens.user_id });
       } catch (err) {
@@ -382,6 +398,7 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
           })
           : null,
         locked: settingsLocked(),
+        connect: connectStatus(Boolean(await deps.tokenStore.load())),
         database: Boolean(deps.queries),
         sync: deps.queries ? await deps.queries.syncState() : [],
         sync_interval_minutes: config.syncIntervalMinutes,
@@ -460,8 +477,15 @@ export function createWebRoutes(deps: WebDeps): RouteHandler {
     if (pathname === "/api/sync" && method === "POST") {
       if (!deps.scheduler) return json(res, 503, { error: "Sync is not available." }), true;
       const body = await readJson(req);
-      await deps.scheduler.runOnce({ full: body.full === true });
-      json(res, 200, { sync: await queries.syncState() });
+      const full = body.full === true;
+      await deps.scheduler.runOnce({ full });
+      const sync = await queries.syncState();
+      if (full) {
+        const failed = sync.some((row: { last_error?: string | null }) => row.last_error);
+        const windowOpen = fullHistoryWindowOpen(deps.settings?.oauthAt());
+        await deps.settings?.recordFullHistory(failed ? "failed" : windowOpen ? "ok" : "window_missed");
+      }
+      json(res, 200, { sync, connect: connectStatus(Boolean(await deps.tokenStore.load())) });
       return true;
     }
     if (pathname === "/api/import" && method === "POST") {
